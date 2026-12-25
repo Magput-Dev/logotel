@@ -28,6 +28,12 @@ final class RequestContextProcessor implements ProcessorInterface
         if ($this->requestLogContext->statusCode !== null) {
             $extra['http.response.status_code'] = $this->requestLogContext->statusCode;
         }
+        if ($this->requestLogContext->serviceName !== null) {
+            $extra['service.name'] = $this->requestLogContext->serviceName;
+        }
+        if ($this->requestLogContext->headers !== []) {
+            $extra['http.request.headers'] = $this->requestLogContext->headers;
+        }
         if (LogLevelPolicy::shouldIncludeHttpPayload($this->requestLogContext->statusCode)) {
             if ($this->requestLogContext->query !== null) {
                 $extra[RequestPayload::QUERY_KEY] = $this->requestLogContext->query;
@@ -35,6 +41,14 @@ final class RequestContextProcessor implements ProcessorInterface
             if ($this->requestLogContext->body !== null) {
                 $extra[RequestPayload::BODY_KEY] = $this->requestLogContext->body;
             }
+        }
+
+        $context = $record->context;
+        if (isset($context['exception']) && $context['exception'] instanceof \Throwable) {
+            $exception = $context['exception'];
+            $extra['exception.type'] = $exception::class;
+            $extra['exception.message'] = $exception->getMessage();
+            $extra['exception.stacktrace'] = $exception->getTraceAsString();
         }
 
         return $record->with(extra: $extra);

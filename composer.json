@@ -1,9 +1,9 @@
 {
     "name": "magput/logotel",
-    "description": "Shared logging, OpenTelemetry and PSR-15 tracing for Magput APIs, plus Yii2 debug adapter",
+    "description": "Shared OpenTelemetry, PSR-3/Monolog logging and PSR-15/Yii2 tracing adapters for Magput APIs",
     "type": "library",
     "license": "proprietary",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "minimum-stability": "stable",
     "require": {
         "php": "^8.1",
@@ -18,7 +18,7 @@
         "open-telemetry/exporter-otlp": "^1.4",
         "open-telemetry/opentelemetry-logger-monolog": "^1.2",
         "google/protobuf": "^4.0",
-        "guzzlehttp/promises": "^2.3",
+        "guzzlehttp/promises": "^2.3|^3.0",
         "php-http/message-factory": "^1.1",
         "php-http/httplug": "^2.4",
         "symfony/http-client": "^6.4"
@@ -26,11 +26,11 @@
     "require-dev": {
         "phpunit/phpunit": "^10.5",
         "slim/psr7": "^1.7",
-        "slim/slim": "^4.14"
+        "slim/slim": "^4.14",
+        "yiisoft/yii2": "~2.0.50"
     },
     "autoload": {
         "psr-4": {
-            "Magput\\Debug\\": "src/",
             "Magput\\Logotel\\": "src/"
         }
     },
@@ -40,13 +40,21 @@
         }
     },
     "suggest": {
-        "mongodb/mongodb": "Mongo storage for Yii2 debug hub",
-        "illuminate/database": "Eloquent Connection::listen() for SQL CLIENT spans"
+        "yiisoft/yii2": "Yii2 TracingBootstrap and PsrLogTarget adapters",
+        "illuminate/database": "Eloquent Connection::listen() for SQL CLIENT spans",
+        "nyholm/psr7": "PsrRequestFactory for Yii2 request conversion"
     },
+    "repositories": [
+        {
+            "type": "composer",
+            "url": "https://asset-packagist.org"
+        }
+    ],
     "config": {
         "allow-plugins": {
             "php-http/discovery": true,
-            "tbachert/spi": true
+            "tbachert/spi": true,
+            "yiisoft/yii2-composer": true
         },
         "platform": {
             "php": "8.1.31"

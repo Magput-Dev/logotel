@@ -12,6 +12,9 @@ final class RequestLogContext
     public ?int $statusCode = null;
     public ?string $query = null;
     public ?string $body = null;
+    /** @var array<string, string> */
+    public array $headers = [];
+    public ?string $serviceName = null;
 
     public function reset(): void
     {
@@ -21,5 +24,7 @@ final class RequestLogContext
         $this->statusCode = null;
         $this->query = null;
         $this->body = null;
+        $this->headers = [];
+        $this->serviceName = null;
     }
 }

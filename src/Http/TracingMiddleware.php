@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Magput\Logotel\Http;
 
 use Fig\Http\Message\StatusCodeInterface;
+use Magput\Logotel\Logging\HeaderPolicy;
 use Magput\Logotel\Logging\HttpErrorLog;
 use Magput\Logotel\Logging\LogLevelPolicy;
 use Magput\Logotel\Logging\RequestLogContext;
 use Magput\Logotel\Logging\RequestPayload;
+use Magput\Logotel\Logging\SafeDiagnostics;
 use Magput\Logotel\Logging\SecretRedactor;
 use Magput\Logotel\Telemetry\OpenTelemetryEnv;
 use Override;
@@ -34,10 +36,27 @@ final class TracingMiddleware implements MiddlewareInterface
     public const HEADER_TRACE_ID = 'X-Trace-Id';
     public const HEADER_REQUEST_ID = 'X-Request-Id';
 
+    /** @var list<RequestLifecycleListenerInterface|callable> */
+    private array $lifecycleListeners;
+
+    /**
+     * @param list<RequestLifecycleListenerInterface|callable> $lifecycleListeners
+     */
     public function __construct(
         private readonly RequestLogContext $requestLogContext,
         private readonly LoggerInterface $logger,
-    ) {}
+        array $lifecycleListeners = [],
+    ) {
+        $this->lifecycleListeners = $lifecycleListeners;
+    }
+
+    /**
+     * @param RequestLifecycleListenerInterface|callable $listener
+     */
+    public function addLifecycleListener(RequestLifecycleListenerInterface|callable $listener): void
+    {
+        $this->lifecycleListeners[] = $listener;
+    }
 
     #[Override]
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
@@ -47,9 +66,13 @@ final class TracingMiddleware implements MiddlewareInterface
         $this->requestLogContext->requestId = $requestId;
         $this->requestLogContext->method = $request->getMethod();
         $this->requestLogContext->route = HttpErrorLog::route($request);
+        $this->requestLogContext->serviceName = OpenTelemetryEnv::read('OTEL_SERVICE_NAME') ?: null;
         $payload = RequestPayload::fields($request);
         $this->requestLogContext->query = $payload[RequestPayload::QUERY_KEY];
         $this->requestLogContext->body = $payload[RequestPayload::BODY_KEY];
+        $this->requestLogContext->headers = HeaderPolicy::filter($request->getHeaders());
+
+        $this->notifyStart($request);
 
         $parent = $this->extractParentContext($request);
         $span = Globals::tracerProvider()
@@ -76,6 +99,9 @@ final class TracingMiddleware implements MiddlewareInterface
             ->withHeader(self::HEADER_REQUEST_ID, $requestId)
             ->withHeader('traceparent', $traceparent);
 
+        $response = null;
+        $error = null;
+
         try {
             $response = $handler->handle($request);
             $status = $response->getStatusCode();
@@ -98,12 +124,15 @@ final class TracingMiddleware implements MiddlewareInterface
                 ->withHeader(self::HEADER_TRACE_ID, $traceId)
                 ->withHeader(self::HEADER_REQUEST_ID, $requestId);
         } catch (Throwable $e) {
+            $error = $e;
             $span->recordException($e);
             $span->setStatus(StatusCode::STATUS_ERROR, SecretRedactor::redact($e->getMessage()));
             throw $e;
         } finally {
+            $this->notifyEnd($request, $response, $error);
             $scope->detach();
             $span->end();
+            $this->requestLogContext->reset();
         }
     }
 
@@ -189,5 +218,38 @@ final class TracingMiddleware implements MiddlewareInterface
     private function header(ServerRequestInterface $request, string $name): string
     {
         return trim($request->getHeaderLine($name));
+    }
+
+    private function notifyStart(ServerRequestInterface $request): void
+    {
+        foreach ($this->lifecycleListeners as $listener) {
+            try {
+                if ($listener instanceof RequestLifecycleListenerInterface) {
+                    $listener->onRequestStart($request);
+                    continue;
+                }
+                $listener('start', $request, null, null);
+            } catch (Throwable $e) {
+                SafeDiagnostics::write('Request lifecycle listener start failed', $e);
+            }
+        }
+    }
+
+    private function notifyEnd(
+        ServerRequestInterface $request,
+        ?ResponseInterface $response,
+        ?Throwable $error,
+    ): void {
+        foreach ($this->lifecycleListeners as $listener) {
+            try {
+                if ($listener instanceof RequestLifecycleListenerInterface) {
+                    $listener->onRequestEnd($request, $response, $error);
+                    continue;
+                }
+                $listener('end', $request, $response, $error);
+            } catch (Throwable $e) {
+                SafeDiagnostics::write('Request lifecycle listener end failed', $e);
+            }
+        }
     }
 }

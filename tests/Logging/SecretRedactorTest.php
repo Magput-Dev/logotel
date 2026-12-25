@@ -61,6 +61,19 @@ final class SecretRedactorTest extends TestCase
         self::assertStringNotContainsString('rt-operator-secret-value', $redacted['url']);
     }
 
+    public function testDoesNotMaskSpanId(): void
+    {
+        $redacted = SecretRedactor::redactValue([
+            'span_id' => '980d84994a4e5497',
+            'trace_id' => 'bdc5d49f571db139a8dc1a084dd5fc81',
+            'pass' => 'secret-pass',
+        ]);
+
+        self::assertSame('980d84994a4e5497', $redacted['span_id']);
+        self::assertSame('bdc5d49f571db139a8dc1a084dd5fc81', $redacted['trace_id']);
+        self::assertSame('[REDACTED]', $redacted['pass']);
+    }
+
     /**
      * @return array<string, array{string}>
      */

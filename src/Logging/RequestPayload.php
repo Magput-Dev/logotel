@@ -183,6 +183,13 @@ final class RequestPayload
             return $value;
         }
 
-        return substr($value, 0, $max) . self::TRUNCATED_SUFFIX;
+        $cut = substr($value, 0, $max);
+        if (function_exists('mb_check_encoding')) {
+            while ($cut !== '' && !mb_check_encoding($cut, 'UTF-8')) {
+                $cut = substr($cut, 0, -1);
+            }
+        }
+
+        return $cut . self::TRUNCATED_SUFFIX;
     }
 }
