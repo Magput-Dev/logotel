@@ -165,8 +165,9 @@ final class TracingMiddlewareTest extends TestCase
             $request = (new ServerRequestFactory())->createServerRequest('GET', 'http://test/health-check?foo=1');
             $middleware->process($request, $handler);
 
-            self::assertSame('foo=1', $context->query);
-            self::assertSame(200, $context->statusCode);
+            self::assertNull($context->query);
+            self::assertNull($context->statusCode);
+            self::assertNull($context->requestId);
         } finally {
             unset($_ENV['APP_LOG_LEVEL'], $_SERVER['APP_LOG_LEVEL'], $_ENV['APP_DEBUG'], $_SERVER['APP_DEBUG']);
             putenv('APP_LOG_LEVEL');

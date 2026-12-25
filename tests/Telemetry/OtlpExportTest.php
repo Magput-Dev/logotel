@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Magput\Logotel\Tests\Telemetry;
 
+use Magput\Logotel\Http\TracingMiddleware;
+use Magput\Logotel\Logging\LoggerFactory;
+use Magput\Logotel\Logging\RequestLogContext;
 use Magput\Logotel\Telemetry\OpenTelemetryEnv;
-use Monolog\Level;
-use Monolog\Logger;
+use Magput\Logotel\Telemetry\OpenTelemetrySdk;
 use OpenTelemetry\API\Globals;
-use OpenTelemetry\Contrib\Logs\Monolog\Handler as OpenTelemetryHandler;
 use OpenTelemetry\SDK\SdkAutoloader;
+use Psr\Http\Server\RequestHandlerInterface;
+use Slim\Psr7\Factory\ResponseFactory;
+use Slim\Psr7\Factory\ServerRequestFactory;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
@@ -86,11 +90,20 @@ final class OtlpExportTest extends TestCase
             $_ENV['OTEL_TRACES_EXPORTER'] = 'otlp';
             $_ENV['OTEL_LOGS_EXPORTER'] = 'otlp';
 
-            OpenTelemetryEnv::apply('logotel');
-            self::assertTrue(SdkAutoloader::autoload());
+            OpenTelemetrySdk::resetForTests();
+            LoggerFactory::reset();
+            OpenTelemetrySdk::register('logotel');
+            self::assertTrue(OpenTelemetrySdk::isInitialized());
 
-            $logger = new Logger('API');
-            $logger->pushHandler(new OpenTelemetryHandler(Globals::loggerProvider(), Level::Debug));
+            $context = new RequestLogContext();
+            $logger = LoggerFactory::create('API', $context, [], null, false);
+            $middleware = new TracingMiddleware($context, $logger);
+            $handler = $this->createStub(RequestHandlerInterface::class);
+            $handler->method('handle')->willReturn((new ResponseFactory())->createResponse(500));
+            $request = (new ServerRequestFactory())
+                ->createServerRequest('GET', 'http://127.0.0.1/health')
+                ->withHeader('X-Request-Id', 'otlp-rid-1');
+            $middleware->process($request, $handler);
             $logger->warning('otel-integration-probe', [
                 'probe' => true,
             ]);
@@ -145,11 +158,11 @@ final class OtlpExportTest extends TestCase
         $_ENV['OTEL_EXPORTER_OTLP_TRACES_TIMEOUT'] = '500';
         $_ENV['OTEL_EXPORTER_OTLP_LOGS_TIMEOUT'] = '500';
 
-        OpenTelemetryEnv::apply('logotel');
-        SdkAutoloader::autoload();
+        OpenTelemetrySdk::resetForTests();
+        LoggerFactory::reset();
+        OpenTelemetrySdk::register('logotel');
 
-        $logger = new Logger('API');
-        $logger->pushHandler(new OpenTelemetryHandler(Globals::loggerProvider(), Level::Debug));
+        $logger = LoggerFactory::create('API', new RequestLogContext(), [], null, false);
         $logger->error('collector-down-probe');
 
         $loggerProvider = Globals::loggerProvider();
