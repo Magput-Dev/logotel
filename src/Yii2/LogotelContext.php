@@ -8,7 +8,7 @@ use Magput\Logotel\Logging\CorrelationIds;
 use Magput\Logotel\Logging\RequestLogContext;
 
 /**
- * Контекст текущего Yii2-запроса. Используется processors и корреляцией записей debug-модуля.
+ * Контекст текущего Yii2-запроса.
  */
 final class LogotelContext
 {
