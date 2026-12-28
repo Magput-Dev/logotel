@@ -15,6 +15,45 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(OpenTelemetrySdk::class)]
 final class OpenTelemetrySdkTest extends TestCase
 {
+    public function testRegisterWithEmptyEndpointUsesDefaultAndInitializes(): void
+    {
+        $previousEndpoint = getenv('OTEL_EXPORTER_OTLP_ENDPOINT');
+        $previousEnv = $_ENV['OTEL_EXPORTER_OTLP_ENDPOINT'] ?? null;
+        $previousServer = $_SERVER['OTEL_EXPORTER_OTLP_ENDPOINT'] ?? null;
+        putenv('OTEL_EXPORTER_OTLP_ENDPOINT');
+        unset($_ENV['OTEL_EXPORTER_OTLP_ENDPOINT'], $_SERVER['OTEL_EXPORTER_OTLP_ENDPOINT']);
+        putenv('OTEL_SDK_DISABLED=false');
+        $_ENV['OTEL_SDK_DISABLED'] = 'false';
+        $_SERVER['OTEL_SDK_DISABLED'] = 'false';
+
+        try {
+            OpenTelemetrySdk::resetForTests();
+            OpenTelemetrySdk::register('logotel-test');
+
+            self::assertSame('http://localhost:4318', getenv('OTEL_EXPORTER_OTLP_ENDPOINT'));
+            self::assertTrue(OpenTelemetrySdk::isRegistered());
+        } finally {
+            OpenTelemetrySdk::resetForTests();
+            putenv('OTEL_SDK_DISABLED');
+            unset($_ENV['OTEL_SDK_DISABLED'], $_SERVER['OTEL_SDK_DISABLED']);
+            if (is_string($previousEndpoint) && $previousEndpoint !== '') {
+                putenv('OTEL_EXPORTER_OTLP_ENDPOINT=' . $previousEndpoint);
+            } else {
+                putenv('OTEL_EXPORTER_OTLP_ENDPOINT');
+            }
+            if (is_string($previousEnv)) {
+                $_ENV['OTEL_EXPORTER_OTLP_ENDPOINT'] = $previousEnv;
+            } else {
+                unset($_ENV['OTEL_EXPORTER_OTLP_ENDPOINT']);
+            }
+            if (is_string($previousServer)) {
+                $_SERVER['OTEL_EXPORTER_OTLP_ENDPOINT'] = $previousServer;
+            } else {
+                unset($_SERVER['OTEL_EXPORTER_OTLP_ENDPOINT']);
+            }
+        }
+    }
+
     #[RunInSeparateProcess]
     public function testRegisterIsIdempotentAndHonorsSdkDisabled(): void
     {

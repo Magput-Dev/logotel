@@ -7,9 +7,10 @@
 ## Возможности
 
 - `OpenTelemetrySdk` / `OpenTelemetryEnv` — идемпотентная регистрация SDK, нормализация `OTEL_*` / `APP_*`
-- `LoggerFactory` — PSR-3/Monolog: `stderr` + OTel Logs handler + processors
-- `SecretRedactor` / `RedactionProcessor` — ключи, Bearer, query, ENV, вложенные структуры
-- `TracingMiddleware` — HTTP SERVER span, W3C `traceparent`, `X-Request-Id`, `X-Trace-Id`
+- `LoggerFactory` — PSR-3/Monolog: `stderr` + OTel Logs handler + processors; один логгер на канал с переключаемым `RequestLogContext`
+- `SafeLogger` / `SafeDiagnostics` — ошибки логгера/диагностики не ломают запрос; диагностика идёт в `php://stderr` (работает в php-fpm) с fallback на `error_log()`, после redaction, одинаковые сообщения — не чаще раза на процесс
+- `SecretRedactor` / `RedactionProcessor` — ключи, Bearer, query, ENV (значения длиннее 4 символов, по границам слов), вложенные структуры
+- `TracingMiddleware` — HTTP SERVER span, W3C `traceparent`, `X-Request-Id`, `X-Trace-Id`, request context, lifecycle-слушатели
 - Yii2: `TracingBootstrap`, `PsrLogTarget`, `LogotelContext`, `PsrRequestFactory`
 - DB CLIENT spans: `TracedPdo`, `EloquentQueryListener`
 
@@ -44,7 +45,9 @@ composer require magput/logotel:^2.0
 - `OTEL_SDK_DISABLED`, `OTEL_TRACES_EXPORTER`, `OTEL_LOGS_EXPORTER`
 - `APP_ENV`, `APP_DEBUG`, `APP_LOG_LEVEL`, `HTTP_LOG_BODY_MAX` (default 4096)
 
-Defaults: timeout 500 мс, `OTEL_TRACES_EXPORTER=otlp`, `OTEL_LOGS_EXPORTER=otlp`, `OTEL_METRICS_EXPORTER=none`.
+Defaults: timeout 500 мс, `OTEL_TRACES_EXPORTER=otlp`, `OTEL_LOGS_EXPORTER=otlp`, `OTEL_METRICS_EXPORTER=none`, `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`. Если endpoint не задан явно, `OpenTelemetrySdk::register()` один раз на процесс пишет диагностику «OTLP endpoint is not configured, using default http://localhost:4318».
+
+`OTEL_SDK_DISABLED=true` — SDK не регистрируется, OTel handler не вешается, логи идут только в `stderr`/Yii-канал.
 
 ## Slim / PSR-15
 
@@ -61,16 +64,63 @@ $logger = LoggerFactory::create('API', $context);
 $app->add(new TracingMiddleware($context, $logger));
 ```
 
-Порядок processors: `RequestContextProcessor` → `TraceContextProcessor` → дополнительные → `RedactionProcessor`.
+### Процессоры Monolog
 
-HTTP query/body:
+**Используйте `LoggerFactory::create()`**: он сам расставляет процессоры с учётом того, что `Logger::pushProcessor()` добавляет процессор в начало списка (LIFO) и процессоры выполняются в порядке, обратном вызову `pushProcessor()`.
 
-- 4xx/5xx — всегда `http.request.query` и `http.request.body`
-- `APP_LOG_LEVEL=DEBUG` — те же поля на каждый запрос
-- секреты маскируются, body обрезается (`HTTP_LOG_BODY_MAX`)
-- заголовки — только whitelist; `Authorization`/`Cookie` маскируются
+Нужный порядок выполнения: `RequestContextProcessor` → `TraceContextProcessor` → дополнительные → `RedactionProcessor`.
 
-`TracingMiddleware` принимает опциональные `RequestLifecycleListenerInterface` для записи request log во внешнее хранилище. Listener не пишет в Mongo из `logotel` и не ломает ответ при своей ошибке.
+При ручной сборке `Monolog\Logger` пушите процессоры в **обратном** порядке (первым — тот, что выполнится последним):
+
+```php
+$logger->pushProcessor(new RedactionProcessor());        // выполнится последним
+foreach (array_reverse($extraProcessors) as $p) {
+    $logger->pushProcessor($p);
+}
+$logger->pushProcessor(new TraceContextProcessor());
+$logger->pushProcessor(new RequestContextProcessor($context)); // выполнится первым
+```
+
+`RequestContextProcessor` не зависит от порядка: исключение извлекается из `context['exception']` (как `Throwable` или уже отредактированный `RedactionProcessor` массив `exception.type/message/stacktrace`), а существующие `extra['exception.*']` не перезаписываются. Поэтому `exception.*` попадают в `extra` даже при «наивном» порядке.
+
+`LoggerFactory::create($channel, $context)` возвращает один логгер на канал; повторный вызов с другим `RequestLogContext` переключает контекст уже созданных процессоров (актуально для RoadRunner/Swoole/очередей и тестов). `extraProcessors`, `level` и `stderr` фиксируются при первом создании канала.
+
+### Request context и логирование
+
+- 4xx — запись `HTTP request` уровня `warning`, 5xx — `error` (всегда, независимо от `APP_LOG_LEVEL`);
+- успешные 2xx/3xx — только при `APP_LOG_LEVEL=DEBUG`;
+- необработанное исключение из handler'а логируется по `LogLevelPolicy::forUncaught()` и пробрасывается дальше;
+- `APP_LOG_LEVEL=DEBUG` добавляет `http.request.query`/`http.request.body` в каждый запрос; иначе query/body попадают в extra только для 4xx/5xx;
+- ошибка логгера, OTel handler'а, процессора, диагностики или lifecycle-слушателя не превращает успешный/обработанный ответ в 500: `TracingMiddleware` оборачивает переданный logger в `SafeLogger` и дополнительно страхует вызовы логирования.
+
+### HTTP route и url.path
+
+`http.route` заполняется **только шаблоном маршрута** (`__route__`/`routingResults` с `getPattern()`), сырой путь запроса с ID туда не подставляется — он всегда пишется отдельно как `url.path`. Если шаблона в атрибутах запроса нет, `http.route` отсутствует, а имя span'а — только метод (`GET`). Чтобы шаблон был доступен, маршрутизация Slim должна быть снаружи `TracingMiddleware`:
+
+```php
+$app->add(new TracingMiddleware($context, $logger));
+$app->addRoutingMiddleware(); // последним add() → внешний слой, выполняет routing раньше TracingMiddleware
+```
+
+(порядок `$app->add()` в Slim: последний добавленный выполняется первым). Если routing остаётся внутри, `http.route` будет пустым — это ожидаемо и не ломает `url.path`.
+
+### Lifecycle-слушатели
+
+`TracingMiddleware` принимает `RequestLifecycleListenerInterface` (или callable) для записи request log во внешнее хранилище:
+
+- `onRequestStart($request)` вызывается **после** создания и активации SERVER span и простановки `X-Trace-Id`, `X-Request-Id`, `traceparent` в `$request`: уже на старте доступны `CorrelationIds::traceId()/spanId()` и заголовки корреляции; тяжёлые операции тут не стоит запускать;
+- `onRequestEnd($request, $response, $error)` вызывается до `detach()`/`end()` span;
+- ошибка слушателя не ломает ответ и не маскирует исключение handler'а;
+- при ошибке создания span middleware продолжает работу без телеметрии: обе нотификации (start/end) вызываются симметрично, но без активного span и trace-заголовков; `X-Request-Id` в запрос ставится всё равно.
+
+`X-Trace-Id` без `traceparent` (legacy-совместимость) создаёт синтетический remote parent с флагами `TraceFlags::DEFAULT`: `trace_id` сохраняется для корреляции, но решение о сэмплировании остаётся за настроенным сэмплером (`parentbased_*`), а не форсируется в `SAMPLED`. На время запроса middleware выставляет `$_SERVER['X-Trace-Id']`, `$_SERVER['X-Trace-ID']`, `$_SERVER['HTTP_TRACEPARENT']` для legacy-кода и восстанавливает прежние значения в `finally`.
+
+### HTTP query/body и заголовки
+
+- поток читается ограниченно (`HTTP_LOG_BODY_MAX + 1` байт, позиция seekable-потока сохраняется); non-seekable тело не читается;
+- `multipart/*`, `application/octet-stream`, `application/pdf`, архивы, `image/*`, `audio/*`, `video/*`, `font/*` не читаются в тело: возвращается `[omitted: binary]`; для uploaded files пишутся только метаданные (`clientFilename`, `size`, `mediaType`);
+- обрезка тела O(n) и по UTF-8 (`mb_strcut` + scrub), маркер `...[truncated]` входит в лимит, итог всегда валидный UTF-8;
+- заголовки — whitelist (`content-type`, `user-agent`, `accept`, `x-request-id`, `x-trace-id`, `traceparent`); `Authorization`, `Cookie` и прочие `isSensitiveKey`-заголовки передаются как `=> [REDACTED]` (факт наличия без значения); остальные заголовки отбрасываются.
 
 ## Yii2
 
@@ -92,7 +142,14 @@ HTTP query/body:
 ],
 ```
 
-Yii2 Debugger остаётся в `yii2-debug-module`. `PsrLogTarget` по умолчанию единственный OTel-target процесса.
+Yii2 Debugger остаётся в `yii2-debug-module`.
+
+- `PsrLogTarget` по умолчанию единственный OTel-target процесса: второй target с `otelTarget = true` автоматически отключается (`enabled = false`). Для дополнительного не-OTel target задайте `'otelTarget' => false`.
+- `LEVEL_TRACE`/`LEVEL_PROFILE*` пересылаются только при `APP_LOG_LEVEL=DEBUG`.
+- `TracingBootstrap` в `finishRequest()` сбрасывает `LogotelContext` (логи в shutdown/после `EVENT_AFTER_REQUEST` не получают чужой `request_id`) и восстанавливает `$_SERVER['X-Trace-Id']`.
+- `http.route` в Yii-логах/span'ах — `requestedRoute` (или отсутствует, пока маршрут не определён); сырой URL в `http.route` не подставляется.
+- 4xx/5xx в `TracingBootstrap` логируются всегда: `Yii::warning` для 4xx и `Yii::error` для 5xx (категория `logotel.tracing`), с request-контекстом в extra.
+- `PsrRequestFactory` не вызывает `getRawBody()` и `getBodyParams()` для бинарных/multipart content-type. Обычное тело читается из `php://input` не больше лимита; уже закэшированное Yii тело обрезается, новое безлимитное чтение не запускается. Обрезка UTF-8-безопасная.
 
 ## SQL CLIENT spans
 
@@ -107,9 +164,11 @@ $pdo->enableTracing($spanConfig);
 EloquentQueryListener::register($capsule->getConnection(), $spanConfig);
 ```
 
+`db.statement` обрезается по UTF-8 с включённым в лимит маркером. Для CTE (`WITH ... SELECT`) `db.operation` = `WITH`, имя span'а — `WITH <table>` (первая найденная таблица из `FROM/INTO/UPDATE/JOIN`); это стоит учитывать в дашбордах.
+
 ## Совместимость
 
-- PHP `^8.1`
+- PHP `^8.1`, `ext-json`, `ext-mbstring`
 - OpenTelemetry SDK `^1.15`, exporter-otlp `^1.4`, logger-monolog `^1.2`
 - Yii2 `~2.0` (опционально, для адаптеров)
 
@@ -120,3 +179,5 @@ composer install
 vendor/bin/phpunit --testsuite unit
 vendor/bin/phpunit --testsuite integration
 ```
+
+`phpunit.xml.dist` в репозитории содержит testsuites `unit` и `integration` (mock OTLP receiver + `OtlpExportTest`).

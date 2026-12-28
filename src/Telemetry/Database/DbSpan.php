@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Magput\Logotel\Telemetry\Database;
 
+use Magput\Logotel\Logging\RequestPayload;
 use Magput\Logotel\Logging\SafeDiagnostics;
 use Magput\Logotel\Logging\SecretRedactor;
 use Magput\Logotel\Telemetry\OpenTelemetryEnv;
@@ -181,11 +182,11 @@ final class DbSpan
     {
         $redacted = SecretRedactor::redact($sql);
         $max = $config->statementMaxBytes;
-        if ($max <= 0 || strlen($redacted) <= $max) {
+        if ($max <= 0) {
             return $redacted;
         }
 
-        return substr($redacted, 0, $max) . '...[truncated]';
+        return RequestPayload::truncate($redacted, $max);
     }
 
     /**

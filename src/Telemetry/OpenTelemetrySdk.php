@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Magput\Logotel\Telemetry;
 
 use Magput\Logotel\Logging\SafeDiagnostics;
+use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Logs\NoopLoggerProvider;
 use OpenTelemetry\SDK\Sdk;
 use OpenTelemetry\SDK\SdkAutoloader;
 use Throwable;
@@ -26,10 +28,20 @@ final class OpenTelemetrySdk
         self::$registered = true;
 
         try {
+            $configuredEndpoint = OpenTelemetryEnv::read('OTEL_EXPORTER_OTLP_ENDPOINT');
             OpenTelemetryEnv::apply($defaultServiceName);
 
             if (OpenTelemetryEnv::isSdkDisabled() || (class_exists(Sdk::class) && Sdk::isDisabled())) {
                 return;
+            }
+
+            if ($configuredEndpoint === '') {
+                // OpenTelemetryEnv::apply() подставляет default http://localhost:4318;
+                // сообщаем один раз на процесс, чтобы дефолт не был молчаливым.
+                SafeDiagnostics::write(
+                    'OpenTelemetry OTLP endpoint is not configured, using default '
+                    . OpenTelemetryEnv::read('OTEL_EXPORTER_OTLP_ENDPOINT')
+                );
             }
 
             if (OpenTelemetryEnv::read('OTEL_EXPORTER_OTLP_ENDPOINT') === '') {
@@ -44,6 +56,10 @@ final class OpenTelemetrySdk
             }
 
             SdkAutoloader::autoload();
+            if (!self::loggerProviderIsActive()) {
+                // autoload мог не настроить провайдер (disabled/нет SDK) — не вешаем handler на Noop.
+                return;
+            }
             self::$initialized = true;
         } catch (Throwable $e) {
             SafeDiagnostics::write('OpenTelemetry SDK initialization failed', $e);
@@ -58,6 +74,19 @@ final class OpenTelemetrySdk
     public static function isInitialized(): bool
     {
         return self::$initialized;
+    }
+
+    private static function loggerProviderIsActive(): bool
+    {
+        if (!class_exists(Globals::class) || !class_exists(NoopLoggerProvider::class)) {
+            return false;
+        }
+
+        try {
+            return !Globals::loggerProvider() instanceof NoopLoggerProvider;
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**

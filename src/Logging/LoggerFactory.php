@@ -18,6 +18,10 @@ use Throwable;
 
 /**
  * Единая фабрика PSR-3/Monolog логгеров: stderr + OTel Logs + processors.
+ *
+ * На канал создаётся один логгер. Контекст запроса переключаемый:
+ * повторный create() с другим RequestLogContext применяет его к уже созданным
+ * процессорам (важно для RoadRunner/Swoole/очередей и тестов).
  */
 final class LoggerFactory
 {
@@ -33,6 +37,12 @@ final class LoggerFactory
     /** @var array<string, true> */
     private static array $otelHandlers = [];
 
+    /** @var array<string, RequestLogContext> */
+    private static array $contexts = [];
+
+    /** @var array<string, RequestContextProcessor> */
+    private static array $requestProcessors = [];
+
     /**
      * @param list<ProcessorInterface> $extraProcessors processors, выполняемые до redaction
      */
@@ -44,6 +54,7 @@ final class LoggerFactory
         bool $stderr = true,
     ): LoggerInterface {
         if (isset(self::$loggers[$channel])) {
+            self::applyContext($channel, $context);
             self::attachOtelHandler($channel);
 
             return self::$loggers[$channel];
@@ -59,10 +70,14 @@ final class LoggerFactory
 
         foreach (self::processors($context, $extraProcessors) as $processor) {
             $logger->pushProcessor($processor);
+            if ($processor instanceof RequestContextProcessor) {
+                self::$requestProcessors[$channel] = $processor;
+            }
         }
 
         self::$monolog[$channel] = $logger;
         self::$levels[$channel] = $level;
+        self::$contexts[$channel] = $context;
         self::attachOtelHandler($channel);
 
         $safe = new SafeLogger($logger);
@@ -80,6 +95,20 @@ final class LoggerFactory
         self::$monolog = [];
         self::$levels = [];
         self::$otelHandlers = [];
+        self::$contexts = [];
+        self::$requestProcessors = [];
+    }
+
+    private static function applyContext(string $channel, ?RequestLogContext $context): void
+    {
+        if ($context === null) {
+            return;
+        }
+
+        self::$contexts[$channel] = $context;
+        if (isset(self::$requestProcessors[$channel])) {
+            self::$requestProcessors[$channel]->setContext($context);
+        }
     }
 
     /**
@@ -89,7 +118,8 @@ final class LoggerFactory
     private static function processors(RequestLogContext $context, array $extraProcessors): array
     {
         // Monolog вызывает processors в порядке, обратном pushProcessor.
-        // Нужный порядок выполнения: Request → Trace → extra → Redaction.
+        // Возвращаем в порядке push (Redaction первым → выполнится последним),
+        // чтобы выполнение было: Request → Trace → extra → Redaction.
         $ordered = [
             new RedactionProcessor(),
         ];

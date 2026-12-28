@@ -7,11 +7,23 @@ namespace Magput\Logotel\Logging;
 use Monolog\LogRecord;
 use Monolog\Processor\ProcessorInterface;
 
+/**
+ * Добавляет request/exception атрибуты в extra.
+ *
+ * Не зависит от порядка Monolog-процессоров: исключение берётся и из
+ * context['exception'] (Throwable или уже отредактированный массив), и из extra,
+ * чтобы RedactionProcessor и дополнительные процессоры могли выполняться в любом порядке.
+ */
 final class RequestContextProcessor implements ProcessorInterface
 {
     public function __construct(
-        private readonly RequestLogContext $requestLogContext,
+        private RequestLogContext $requestLogContext,
     ) {}
+
+    public function setContext(RequestLogContext $requestLogContext): void
+    {
+        $this->requestLogContext = $requestLogContext;
+    }
 
     public function __invoke(LogRecord $record): LogRecord
     {
@@ -22,7 +34,7 @@ final class RequestContextProcessor implements ProcessorInterface
         if ($this->requestLogContext->method !== null) {
             $extra['http.request.method'] = $this->requestLogContext->method;
         }
-        if ($this->requestLogContext->route !== null) {
+        if ($this->requestLogContext->route !== null && $this->requestLogContext->route !== '') {
             $extra['http.route'] = $this->requestLogContext->route;
         }
         if ($this->requestLogContext->statusCode !== null) {
@@ -44,13 +56,32 @@ final class RequestContextProcessor implements ProcessorInterface
         }
 
         $context = $record->context;
-        if (isset($context['exception']) && $context['exception'] instanceof \Throwable) {
-            $exception = $context['exception'];
-            $extra['exception.type'] = $exception::class;
-            $extra['exception.message'] = $exception->getMessage();
-            $extra['exception.stacktrace'] = $exception->getTraceAsString();
+        $exception = $context['exception'] ?? null;
+        if ($exception instanceof \Throwable) {
+            $this->addExceptionAttribute($extra, 'exception.type', $exception::class);
+            $this->addExceptionAttribute($extra, 'exception.message', $exception->getMessage());
+            $this->addExceptionAttribute($extra, 'exception.stacktrace', $exception->getTraceAsString());
+        } elseif (is_array($exception)) {
+            // RedactionProcessor мог выполниться раньше и превратить Throwable в массив.
+            foreach (['exception.type', 'exception.message', 'exception.stacktrace'] as $key) {
+                if (array_key_exists($key, $exception)) {
+                    $this->addExceptionAttribute($extra, $key, $exception[$key]);
+                }
+            }
         }
 
         return $record->with(extra: $extra);
+    }
+
+    /**
+     * Не перезаписывает exception.*, если они уже были добавлены другим процессором/логгером.
+     *
+     * @param array<string, mixed> $extra
+     */
+    private function addExceptionAttribute(array &$extra, string $key, mixed $value): void
+    {
+        if (!array_key_exists($key, $extra)) {
+            $extra[$key] = $value;
+        }
     }
 }

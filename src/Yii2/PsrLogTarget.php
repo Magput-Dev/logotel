@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Magput\Logotel\Yii2;
 
 use Magput\Logotel\Logging\LoggerFactory;
+use Magput\Logotel\Logging\LogLevelPolicy;
 use Magput\Logotel\Logging\SafeDiagnostics;
 use Psr\Log\LoggerInterface;
 use Throwable;
@@ -20,9 +21,19 @@ class PsrLogTarget extends Target
 
     public $exportInterval = 1;
 
+    /**
+     * Второй OTel-target в процессе отключается автоматически (см. resetForTests());
+     * для дополнительного не-OTel target используйте 'otelTarget' => false.
+     */
     public bool $otelTarget = true;
 
     public string $channel = 'yii';
+
+    /**
+     * Дублировать записи в php://stderr. В тестах OTLP можно выключить,
+     * чтобы изолированный процесс PHPUnit не падал на stderr.
+     */
+    public bool $stderr = true;
 
     private static bool $otelTargetClaimed = false;
 
@@ -39,23 +50,24 @@ class PsrLogTarget extends Target
         if ($this->otelTarget) {
             self::$otelTargetClaimed = true;
         }
-        $this->logger = LoggerFactory::create($this->channel, LogotelContext::get());
+        $this->logger = LoggerFactory::create($this->channel, LogotelContext::get(), [], null, $this->stderr);
     }
 
     public function export(): void
     {
-        $this->logger = LoggerFactory::create($this->channel, LogotelContext::get());
-        if ($this->logger === null) {
-            return;
-        }
+        $this->logger ??= LoggerFactory::create($this->channel, LogotelContext::get());
 
         foreach ($this->messages as $message) {
             try {
                 [$text, $level, $category, $timestamp] = $message;
-                $psrLevel = $this->mapLevel((int)$level);
+                $levelInt = (int)$level;
+                if (!$this->shouldExportLevel($levelInt)) {
+                    continue;
+                }
+                $psrLevel = $this->mapLevel($levelInt);
                 $context = [
                     'category' => (string)$category,
-                    'yii.level' => (int)$level,
+                    'yii.level' => $levelInt,
                     'timestamp' => $timestamp,
                 ];
                 if ($text instanceof Throwable) {
@@ -70,6 +82,20 @@ class PsrLogTarget extends Target
                 SafeDiagnostics::write('Yii2 PsrLogTarget export failed', $e);
             }
         }
+    }
+
+    private function shouldExportLevel(int $level): bool
+    {
+        if (in_array($level, [
+            YiiLogger::LEVEL_TRACE,
+            YiiLogger::LEVEL_PROFILE,
+            YiiLogger::LEVEL_PROFILE_BEGIN,
+            YiiLogger::LEVEL_PROFILE_END,
+        ], true)) {
+            return LogLevelPolicy::isDebug();
+        }
+
+        return true;
     }
 
     private function mapLevel(int $level): string

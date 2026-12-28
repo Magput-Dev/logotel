@@ -13,10 +13,13 @@ final class RedactionProcessor implements ProcessorInterface
     public function __invoke(LogRecord $record): LogRecord
     {
         try {
+            $context = SecretRedactor::redactValue($record->context);
+            $extra = SecretRedactor::redactValue($record->extra);
+
             return $record->with(
                 message: SecretRedactor::redact($record->message),
-                context: $this->redactArray($record->context),
-                extra: $this->redactArray($record->extra),
+                context: is_array($context) ? $context : $record->context,
+                extra: is_array($extra) ? $extra : $record->extra,
             );
         } catch (Throwable) {
             return $record->with(
@@ -25,24 +28,5 @@ final class RedactionProcessor implements ProcessorInterface
                 extra: ['redaction_failed' => true],
             );
         }
-    }
-
-    /**
-     * @param array $data
-     * @return array
-     */
-    private function redactArray(array $data): array
-    {
-        $redacted = [];
-        foreach ($data as $key => $value) {
-            if (is_string($key) && SecretRedactor::isSensitiveKey($key)) {
-                $redacted[$key] = SecretRedactor::REDACTED;
-                continue;
-            }
-
-            $redacted[$key] = SecretRedactor::redactValue($value);
-        }
-
-        return $redacted;
     }
 }

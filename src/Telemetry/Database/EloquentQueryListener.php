@@ -6,6 +6,7 @@ namespace Magput\Logotel\Telemetry\Database;
 
 use Closure;
 use InvalidArgumentException;
+use Magput\Logotel\Logging\SafeDiagnostics;
 use Throwable;
 
 final class EloquentQueryListener
@@ -45,7 +46,7 @@ final class EloquentQueryListener
             $durationMs = isset($query->time) && is_numeric($query->time) ? (float)$query->time : 0.0;
             DbSpan::recordCompleted($sql, $durationMs, $this->configFor($query));
         } catch (Throwable $e) {
-            fwrite(STDERR, 'Eloquent DB span failed: ' . $e->getMessage() . PHP_EOL);
+            SafeDiagnostics::write('Eloquent DB span failed', $e);
         }
     }
 

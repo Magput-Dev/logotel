@@ -104,4 +104,44 @@ final class SecretRedactorTest extends TestCase
 
         self::assertSame($input, SecretRedactor::redact($input));
     }
+
+    public function testShortEnvSecretsAreNotReplaced(): void
+    {
+        $backup = [];
+        foreach (['SMS_CODE' => '1', 'API_KEY' => 'dev', 'APP_SECRET' => 'prod', 'HTTP_COOKIE' => 's=1'] as $key => $value) {
+            $backup[$key] = [array_key_exists($key, $_ENV), $_ENV[$key] ?? null, array_key_exists($key, $_SERVER), $_SERVER[$key] ?? null];
+            $_ENV[$key] = $value;
+            $_SERVER[$key] = $value;
+        }
+
+        try {
+            $text = 'order 12345 processed at 2026-12-28 10:11:12 by user dev@magput.ru, product production, response s=1';
+            self::assertSame($text, SecretRedactor::redact($text));
+        } finally {
+            foreach ($backup as $key => [$envExists, $envValue, $serverExists, $serverValue]) {
+                if ($envExists) { $_ENV[$key] = $envValue; } else { unset($_ENV[$key]); }
+                if ($serverExists) { $_SERVER[$key] = $serverValue; } else { unset($_SERVER[$key]); }
+            }
+        }
+    }
+
+    public function testExtraKeysAreMasked(): void
+    {
+        SecretRedactor::setExtraKeys(['one_c_secret']);
+        try {
+            $redacted = SecretRedactor::redactValue(['one_c_secret' => 'abc']);
+            self::assertSame('[REDACTED]', $redacted['one_c_secret']);
+        } finally {
+            SecretRedactor::setExtraKeys([]);
+        }
+    }
+
+    public function testThrowableFormat(): void
+    {
+        $redacted = SecretRedactor::redactValue(new \RuntimeException('boom token=abc'));
+
+        self::assertSame(\RuntimeException::class, $redacted['exception.type']);
+        self::assertArrayHasKey('exception.message', $redacted);
+        self::assertArrayHasKey('exception.stacktrace', $redacted);
+    }
 }

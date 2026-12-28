@@ -3,11 +3,11 @@
     "description": "Shared OpenTelemetry, PSR-3/Monolog logging and PSR-15/Yii2 tracing adapters for Magput APIs",
     "type": "library",
     "license": "proprietary",
-    "version": "2.0.0",
     "minimum-stability": "stable",
     "require": {
         "php": "^8.1",
         "ext-json": "*",
+        "ext-mbstring": "*",
         "psr/log": "^1.1|^2.0|^3.0",
         "psr/http-message": "^1.1|^2.0",
         "psr/http-server-middleware": "^1.0",
@@ -44,12 +44,6 @@
         "illuminate/database": "Eloquent Connection::listen() for SQL CLIENT spans",
         "nyholm/psr7": "PsrRequestFactory for Yii2 request conversion"
     },
-    "repositories": [
-        {
-            "type": "composer",
-            "url": "https://asset-packagist.org"
-        }
-    ],
     "config": {
         "allow-plugins": {
             "php-http/discovery": true,

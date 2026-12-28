@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Magput\Logotel\Yii2;
 
 use Magput\Logotel\Logging\CorrelationIds;
+use Magput\Logotel\Logging\LoggerFactory;
 use Magput\Logotel\Logging\SafeDiagnostics;
 use Magput\Logotel\Telemetry\OpenTelemetryEnv;
 use Magput\Logotel\Telemetry\OpenTelemetrySdk;
@@ -22,7 +23,6 @@ use Throwable;
 use Yii;
 use yii\base\Application;
 use yii\base\BootstrapInterface;
-use yii\base\Event;
 use yii\web\Application as WebApplication;
 use yii\web\Response;
 
@@ -39,6 +39,9 @@ final class TracingBootstrap implements BootstrapInterface
 
     private ?ScopeInterface $scope = null;
     private mixed $span = null;
+
+    /** @var array{exists: bool, value: mixed} */
+    private array $previousServerTraceId = ['exists' => false, 'value' => null];
 
     public function bootstrap($app): void
     {
@@ -75,32 +78,49 @@ final class TracingBootstrap implements BootstrapInterface
                 $fields = PsrRequestFactory::fromYiiRequest($app->request);
                 $context->requestId = $fields['requestId'] ?? Uuid::uuid4()->toString();
                 $context->method = $fields['method'];
-                $context->route = $fields['route'];
+                $context->route = $fields['route'] !== '' ? $fields['route'] : null;
                 $context->query = $fields['query'];
                 $context->body = $fields['body'];
                 $context->headers = $fields['headers'];
                 $parent = $this->extractParentContext($app);
+                $urlPath = $app->request->getUrl();
             } else {
                 $context->requestId = Uuid::uuid4()->toString();
                 $context->method = 'COMMAND';
                 $params = $app->request->getParams();
                 $context->route = 'php yii ' . implode(' ', is_array($params) ? $params : []);
                 $parent = Context::getCurrent();
+                $urlPath = null;
             }
 
             $tracerName = OpenTelemetryEnv::read('OTEL_SERVICE_NAME') ?: (string)$app->id ?: 'app';
-            $span = Globals::tracerProvider()
+            $spanName = $context->route !== null && $context->route !== ''
+                ? ($context->method ?? 'GET') . ' ' . $context->route
+                : ($context->method ?? 'GET');
+            $builder = Globals::tracerProvider()
                 ->getTracer($tracerName)
-                ->spanBuilder(($context->method ?? 'GET') . ' ' . ($context->route ?? '/'))
+                ->spanBuilder($spanName)
                 ->setParent($parent)
                 ->setSpanKind($app instanceof WebApplication ? SpanKind::KIND_SERVER : SpanKind::KIND_INTERNAL)
-                ->setAttribute('http.request.method', $context->method ?? '')
-                ->startSpan();
+                ->setAttribute('http.request.method', $context->method ?? '');
+
+            if ($urlPath !== null) {
+                $builder->setAttribute('url.path', $urlPath);
+            }
+            if ($context->route !== null && $context->route !== '') {
+                $builder->setAttribute('http.route', $context->route);
+            }
+
+            $span = $builder->startSpan();
 
             $this->span = $span;
             $this->scope = $span->activate();
 
             $traceId = $span->getContext()->getTraceId();
+            $this->previousServerTraceId = [
+                'exists' => array_key_exists('X-Trace-Id', $_SERVER),
+                'value' => $_SERVER['X-Trace-Id'] ?? null,
+            ];
             $_SERVER['X-Trace-Id'] = $traceId;
             Yii::$app->params['X-Trace-Id'] = $traceId;
             Yii::$app->params['X-Request-Id'] = $context->requestId;
@@ -118,6 +138,24 @@ final class TracingBootstrap implements BootstrapInterface
                 $context->route = $app->requestedRoute ?: $context->route;
             }
 
+            if (
+                $app instanceof WebApplication
+                && $context->statusCode !== null
+                && $context->statusCode >= 400
+            ) {
+                // 4xx/5xx логируются всегда (не только по исключениям): warning/error по LogLevelPolicy.
+                // Пишем сразу через PSR-логгер, пока RequestLogContext ещё заполнен:
+                // отложенный flush Yii-логгера происходит уже после reset() контекста.
+                $message = 'HTTP request ' . ($context->method ?? '') . ' '
+                    . ($context->route ?? '') . ' -> ' . $context->statusCode;
+                $logger = LoggerFactory::create('yii', $context);
+                if ($context->statusCode >= 500) {
+                    $logger->error($message);
+                } else {
+                    $logger->warning($message);
+                }
+            }
+
             if ($this->span !== null) {
                 if ($context->statusCode !== null) {
                     $this->span->setAttribute('http.response.status_code', $context->statusCode);
@@ -125,7 +163,7 @@ final class TracingBootstrap implements BootstrapInterface
                         $this->span->setStatus(StatusCode::STATUS_ERROR);
                     }
                 }
-                if ($context->route !== null) {
+                if ($context->route !== null && $context->route !== '') {
                     $this->span->setAttribute('http.route', $context->route);
                     if (method_exists($this->span, 'updateName')) {
                         $this->span->updateName(($context->method ?? 'GET') . ' ' . $context->route);
@@ -142,6 +180,15 @@ final class TracingBootstrap implements BootstrapInterface
             }
             $this->scope = null;
             $this->span = null;
+            // Контекст не должен переживать запрос: логи в shutdown/после AFTER_REQUEST
+            // не должны уходить с чужим request_id.
+            LogotelContext::reset();
+            if ($this->previousServerTraceId['exists']) {
+                $_SERVER['X-Trace-Id'] = $this->previousServerTraceId['value'];
+            } else {
+                unset($_SERVER['X-Trace-Id']);
+            }
+            $this->previousServerTraceId = ['exists' => false, 'value' => null];
         }
     }
 
@@ -184,10 +231,12 @@ final class TracingBootstrap implements BootstrapInterface
 
         $incomingTraceId = trim((string)$app->request->headers->get(self::HEADER_TRACE_ID, ''));
         if ($incomingTraceId !== '' && preg_match('/^[0-9a-f]{32}$/i', $incomingTraceId) === 1) {
+            // Legacy X-Trace-Id без traceparent: синтетический remote parent,
+            // флаги не форсируем — решение о сэмплировании остаётся за сэмплером.
             $remote = SpanContext::createFromRemoteParent(
                 strtolower($incomingTraceId),
                 bin2hex(random_bytes(8)),
-                TraceFlags::SAMPLED,
+                TraceFlags::DEFAULT,
             );
 
             return Span::wrap($remote)->storeInContext(Context::getCurrent());
