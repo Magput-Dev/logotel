@@ -8,6 +8,8 @@ final class RequestLogContext
 {
     public ?string $requestId = null;
     public ?string $method = null;
+    /** Путь запроса (url.path). Доступен с начала запроса — в отличие от route. */
+    public ?string $urlPath = null;
     public ?string $route = null;
     public ?int $statusCode = null;
     public ?string $query = null;
@@ -20,6 +22,7 @@ final class RequestLogContext
     {
         $this->requestId = null;
         $this->method = null;
+        $this->urlPath = null;
         $this->route = null;
         $this->statusCode = null;
         $this->query = null;

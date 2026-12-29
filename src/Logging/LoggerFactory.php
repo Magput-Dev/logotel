@@ -22,6 +22,7 @@ use Throwable;
  * На канал создаётся один логгер. Контекст запроса переключаемый:
  * повторный create() с другим RequestLogContext применяет его к уже созданным
  * процессорам (важно для RoadRunner/Swoole/очередей и тестов).
+ * extraProcessors, level и stderr фиксируются при первом создании канала.
  */
 final class LoggerFactory
 {
@@ -36,9 +37,6 @@ final class LoggerFactory
 
     /** @var array<string, true> */
     private static array $otelHandlers = [];
-
-    /** @var array<string, RequestLogContext> */
-    private static array $contexts = [];
 
     /** @var array<string, RequestContextProcessor> */
     private static array $requestProcessors = [];
@@ -77,7 +75,6 @@ final class LoggerFactory
 
         self::$monolog[$channel] = $logger;
         self::$levels[$channel] = $level;
-        self::$contexts[$channel] = $context;
         self::attachOtelHandler($channel);
 
         $safe = new SafeLogger($logger);
@@ -95,7 +92,6 @@ final class LoggerFactory
         self::$monolog = [];
         self::$levels = [];
         self::$otelHandlers = [];
-        self::$contexts = [];
         self::$requestProcessors = [];
     }
 
@@ -105,7 +101,6 @@ final class LoggerFactory
             return;
         }
 
-        self::$contexts[$channel] = $context;
         if (isset(self::$requestProcessors[$channel])) {
             self::$requestProcessors[$channel]->setContext($context);
         }

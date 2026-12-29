@@ -34,6 +34,9 @@ final class RequestContextProcessor implements ProcessorInterface
         if ($this->requestLogContext->method !== null) {
             $extra['http.request.method'] = $this->requestLogContext->method;
         }
+        if ($this->requestLogContext->urlPath !== null && $this->requestLogContext->urlPath !== '') {
+            $extra['url.path'] = $this->requestLogContext->urlPath;
+        }
         if ($this->requestLogContext->route !== null && $this->requestLogContext->route !== '') {
             $extra['http.route'] = $this->requestLogContext->route;
         }

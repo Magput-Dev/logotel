@@ -14,35 +14,13 @@ final class SecretRedactor
 
     public const SENSITIVE_KEY = '/(password|passwd|passphrase|(?:^|[^a-z0-9])pass(?:$|[^a-z0-9])|secret|token|authorization|cookie|api[_-]?key|credit[_-]?card|card[_-]?number|(?:^|[^a-z0-9])cvv(?:$|[^a-z0-9])|(?:^|[^a-z0-9])cvc(?:$|[^a-z0-9])|(?:^|[^a-z0-9])pan(?:$|[^a-z0-9])|iban|payment|sms[_-]?code)/i';
 
-    private const QUERY_SECRET = '/(?i)(?<![A-Za-z0-9_])(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie)(?:=|%3[Dd])[^\s&"\']*/';
+    private const QUERY_SECRET = '/(?i)(?<![A-Za-z0-9_])(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie)(?:=|%3[Dd])[^\s&"\',;)\]}]*/';
 
     private const BEARER = '/(?i)Bearer\s+[^\s"\']+/';
 
-    /** @var list<string> */
-    private static array $extraKeys = [];
-
-    /**
-     * @param list<string> $keys
-     */
-    public static function setExtraKeys(array $keys): void
-    {
-        self::$extraKeys = array_values(array_filter($keys, static fn (mixed $key): bool => is_string($key) && $key !== ''));
-    }
-
     public static function isSensitiveKey(string $key): bool
     {
-        if (preg_match(self::SENSITIVE_KEY, $key) === 1) {
-            return true;
-        }
-
-        $normalized = strtolower($key);
-        foreach (self::$extraKeys as $extra) {
-            if ($normalized === strtolower($extra)) {
-                return true;
-            }
-        }
-
-        return false;
+        return preg_match(self::SENSITIVE_KEY, $key) === 1;
     }
 
     public static function redact(string $value): string

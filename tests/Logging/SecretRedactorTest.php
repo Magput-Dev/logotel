@@ -125,15 +125,13 @@ final class SecretRedactorTest extends TestCase
         }
     }
 
-    public function testExtraKeysAreMasked(): void
+    public function testSecretValueStopsAtPunctuation(): void
     {
-        SecretRedactor::setExtraKeys(['one_c_secret']);
-        try {
-            $redacted = SecretRedactor::redactValue(['one_c_secret' => 'abc']);
-            self::assertSame('[REDACTED]', $redacted['one_c_secret']);
-        } finally {
-            SecretRedactor::setExtraKeys([]);
-        }
+        $redacted = SecretRedactor::redact('request failed: secret=top-secret, retry after 5s; token=abc123)');
+
+        self::assertStringNotContainsString('top-secret', $redacted);
+        self::assertStringNotContainsString('abc123', $redacted);
+        self::assertStringContainsString('[REDACTED], retry after 5s; [REDACTED])', $redacted);
     }
 
     public function testThrowableFormat(): void

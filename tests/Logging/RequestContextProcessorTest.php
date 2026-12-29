@@ -83,6 +83,20 @@ final class RequestContextProcessorTest extends TestCase
         self::assertSame('{"q":"ok"}', $record->extra[RequestPayload::BODY_KEY]);
     }
 
+    public function testUrlPathIsAvailableWithoutRoute(): void
+    {
+        $context = new RequestLogContext();
+        $context->requestId = 'rid-1';
+        $context->method = 'GET';
+        $context->urlPath = '/api/v1/orders/123456';
+        $context->statusCode = StatusCodeInterface::STATUS_OK;
+
+        $record = (new RequestContextProcessor($context))($this->record());
+
+        self::assertSame('/api/v1/orders/123456', $record->extra['url.path'] ?? null);
+        self::assertArrayNotHasKey('http.route', $record->extra);
+    }
+
     public function testExceptionIsExtractedEvenIfContextWasAlreadyRedactedToArray(): void
     {
         $context = new RequestLogContext();

@@ -88,6 +88,7 @@ $logger->pushProcessor(new RequestContextProcessor($context)); // выполни
 ### Request context и логирование
 
 - 4xx — запись `HTTP request` уровня `warning`, 5xx — `error` (всегда, независимо от `APP_LOG_LEVEL`);
+- в `extra` каждого лога запроса `RequestContextProcessor` добавляет `request_id`, `http.request.method`, `url.path`, `http.route` (как только маршрут известен), `http.response.status_code` (как только известен статус), `service.name`;
 - успешные 2xx/3xx — только при `APP_LOG_LEVEL=DEBUG`;
 - необработанное исключение из handler'а логируется по `LogLevelPolicy::forUncaught()` и пробрасывается дальше;
 - `APP_LOG_LEVEL=DEBUG` добавляет `http.request.query`/`http.request.body` в каждый запрос; иначе query/body попадают в extra только для 4xx/5xx;
@@ -95,7 +96,7 @@ $logger->pushProcessor(new RequestContextProcessor($context)); // выполни
 
 ### HTTP route и url.path
 
-`http.route` заполняется **только шаблоном маршрута** (`__route__`/`routingResults` с `getPattern()`), сырой путь запроса с ID туда не подставляется — он всегда пишется отдельно как `url.path`. Если шаблона в атрибутах запроса нет, `http.route` отсутствует, а имя span'а — только метод (`GET`). Чтобы шаблон был доступен, маршрутизация Slim должна быть снаружи `TracingMiddleware`:
+`http.route` заполняется **только шаблоном маршрута** (`__route__`/`routingResults` с `getPattern()`), сырой путь запроса с ID туда не подставляется — он всегда пишется отдельно как `url.path`. `url.path` в `extra` есть с начала запроса (в Slim — `$request->getUri()->getPath()`, в Yii2 — `getPathInfo()`); `http.route` появляется только тогда, когда маршрут определён. Если шаблона в атрибутах запроса нет, `http.route` отсутствует, а имя span'а — только метод (`GET`). Чтобы шаблон был доступен, маршрутизация Slim должна быть снаружи `TracingMiddleware`:
 
 ```php
 $app->add(new TracingMiddleware($context, $logger));
@@ -144,11 +145,11 @@ $app->addRoutingMiddleware(); // последним add() → внешний с�
 
 Yii2 Debugger остаётся в `yii2-debug-module`.
 
-- `PsrLogTarget` по умолчанию единственный OTel-target процесса: второй target с `otelTarget = true` автоматически отключается (`enabled = false`). Для дополнительного не-OTel target задайте `'otelTarget' => false`.
+- `PsrLogTarget` по умолчанию единственный OTel-target процесса: второй target с `otelTarget = true` автоматически отключается (`enabled = false`). Для дополнительного не-OTel target задайте `'otelTarget' => false`. На каждом `export()` target заново передаёт актуальный `LogotelContext::get()` в `LoggerFactory::create()`, поэтому после `LogotelContext::set()`/сброса фабрики логгер получает новый контекст.
 - `LEVEL_TRACE`/`LEVEL_PROFILE*` пересылаются только при `APP_LOG_LEVEL=DEBUG`.
 - `TracingBootstrap` в `finishRequest()` сбрасывает `LogotelContext` (логи в shutdown/после `EVENT_AFTER_REQUEST` не получают чужой `request_id`) и восстанавливает `$_SERVER['X-Trace-Id']`.
-- `http.route` в Yii-логах/span'ах — `requestedRoute` (или отсутствует, пока маршрут не определён); сырой URL в `http.route` не подставляется.
-- 4xx/5xx в `TracingBootstrap` логируются всегда: `Yii::warning` для 4xx и `Yii::error` для 5xx (категория `logotel.tracing`), с request-контекстом в extra.
+- `http.route` в Yii-логах/span'ах — `requestedRoute` (или отсутствует, пока маршрут не определён); сырой URL в `http.route` не подставляется. `url.path` (путь запроса) пишется в extra каждого лога запроса с самого его начала — в том числе до того, как Yii определил маршрут.
+- 4xx/5xx в `TracingBootstrap::finishRequest()` логируются всегда: запись отправляется в PSR-логгер канала `yii` (`LoggerFactory::create('yii', $context)`), уровень `warning` для 4xx и `error` для 5xx, сообщение вида `HTTP request GET site/missing -> 404`. Request-атрибуты (`request_id`, `http.request.method`, `http.route`, `url.path`, `http.response.status_code`) добавляются в `extra` штатным `RequestContextProcessor`; отдельной Yii-категории (`logotel.tracing`) у этой записи нет — источник виден по каналу `yii`.
 - `PsrRequestFactory` не вызывает `getRawBody()` и `getBodyParams()` для бинарных/multipart content-type. Обычное тело читается из `php://input` не больше лимита; уже закэшированное Yii тело обрезается, новое безлимитное чтение не запускается. Обрезка UTF-8-безопасная.
 
 ## SQL CLIENT spans

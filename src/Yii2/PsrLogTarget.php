@@ -55,7 +55,10 @@ class PsrLogTarget extends Target
 
     public function export(): void
     {
-        $this->logger ??= LoggerFactory::create($this->channel, LogotelContext::get());
+        // create() возвращает кэшированный логгер канала и заново передаёт ему
+        // актуальный LogotelContext::get(): после LogotelContext::set()/сброса фабрики
+        // кэшированный логгер не должен оставаться со старым контекстом.
+        $this->logger = LoggerFactory::create($this->channel, LogotelContext::get(), [], null, $this->stderr);
 
         foreach ($this->messages as $message) {
             try {

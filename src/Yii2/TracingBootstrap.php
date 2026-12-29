@@ -83,7 +83,9 @@ final class TracingBootstrap implements BootstrapInterface
                 $context->body = $fields['body'];
                 $context->headers = $fields['headers'];
                 $parent = $this->extractParentContext($app);
-                $urlPath = $app->request->getUrl();
+                // Путь запроса без script name и query: доступен сразу, в отличие от http.route.
+                $urlPath = '/' . ltrim((string)$app->request->getPathInfo(), '/');
+                $context->urlPath = $urlPath;
             } else {
                 $context->requestId = Uuid::uuid4()->toString();
                 $context->method = 'COMMAND';

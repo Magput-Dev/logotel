@@ -86,6 +86,7 @@ final class TracingMiddleware implements MiddlewareInterface
         $this->requestLogContext->reset();
         $this->requestLogContext->requestId = $requestId;
         $this->requestLogContext->method = $request->getMethod();
+        $this->requestLogContext->urlPath = $request->getUri()->getPath();
         $route = HttpErrorLog::route($request);
         $this->requestLogContext->route = $route !== '' ? $route : null;
         $this->requestLogContext->serviceName = OpenTelemetryEnv::read('OTEL_SERVICE_NAME') ?: null;

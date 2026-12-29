@@ -152,6 +152,7 @@ final class PsrLogTargetTest extends TestCase
         self::assertSame('warning', $logged->level->toPsrLogLevel());
         self::assertSame(404, $logged->extra['http.response.status_code'] ?? null);
         self::assertSame('site/missing', $logged->extra['http.route'] ?? null);
+        self::assertSame('/health', $logged->extra['url.path'] ?? null);
         self::assertSame('yii-rid-1', $logged->extra['request_id'] ?? null);
     }
 }
