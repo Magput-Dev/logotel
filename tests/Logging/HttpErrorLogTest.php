@@ -54,4 +54,28 @@ final class HttpErrorLogTest extends TestCase
         self::assertSame('', $context[RequestPayload::QUERY_KEY]);
         self::assertSame('', $context[RequestPayload::BODY_KEY]);
     }
+
+    public function testRouteUsesPatternOnlyAndNeverFallsBackToRawPath(): void
+    {
+        $patternRequest = (new ServerRequestFactory())
+            ->createServerRequest('GET', 'http://test/api/v1/orders/123456')
+            ->withAttribute('__route__', new class {
+                public function getPattern(): string
+                {
+                    return '/api/v1/orders/{id}';
+                }
+            });
+
+        self::assertSame('/api/v1/orders/{id}', HttpErrorLog::route($patternRequest));
+        $context = HttpErrorLog::context(new RuntimeException('failed'), $patternRequest, 400);
+        self::assertSame('/api/v1/orders/{id}', $context['http.route']);
+        self::assertSame('/api/v1/orders/123456', $context['url.path']);
+
+        $plainRequest = (new ServerRequestFactory())
+            ->createServerRequest('GET', 'http://test/api/v1/orders/123456');
+        self::assertSame('', HttpErrorLog::route($plainRequest));
+        $plainContext = HttpErrorLog::context(new RuntimeException('not found'), $plainRequest, 404);
+        self::assertArrayNotHasKey('http.route', $plainContext);
+        self::assertSame('/api/v1/orders/123456', $plainContext['url.path']);
+    }
 }

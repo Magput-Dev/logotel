@@ -46,18 +46,26 @@ final class HttpErrorLog
         ServerRequestInterface $request,
         int $statusCode,
     ): array {
-        return array_merge([
+        $context = [
             'exception.type' => $exception::class,
             'exception.stacktrace' => SecretRedactor::redact($exception->getTraceAsString()),
             'http.response.status_code' => $statusCode,
-            'http.route' => self::route($request),
             'http.request.method' => $request->getMethod(),
-        ], RequestPayload::fields($request));
+            'url.path' => $request->getUri()->getPath(),
+        ];
+
+        $route = self::route($request);
+        if ($route !== '') {
+            $context['http.route'] = $route;
+        }
+
+        return array_merge($context, RequestPayload::fields($request));
     }
 
     /**
-     * @param ServerRequestInterface $request
-     * @return string
+     * Возвращает шаблон маршрута, если он есть в атрибутах запроса.
+     * Сырой путь запроса (с ID) под http.route не подставляется — он доступен
+     * отдельно как url.path; при отсутствии шаблона возвращается ''.
      */
     public static function route(ServerRequestInterface $request): string
     {
@@ -69,7 +77,17 @@ final class HttpErrorLog
             }
         }
 
-        return $request->getUri()->getPath();
+        foreach (['routingResults', 'routeResult'] as $attribute) {
+            $routing = $request->getAttribute($attribute);
+            if (is_object($routing) && method_exists($routing, 'getPattern')) {
+                $pattern = $routing->getPattern();
+                if (is_string($pattern) && $pattern !== '') {
+                    return $pattern;
+                }
+            }
+        }
+
+        return '';
     }
 
     /**

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Magput\Logotel\Telemetry\Database;
 
+use Magput\Logotel\Logging\RequestPayload;
+use Magput\Logotel\Logging\SafeDiagnostics;
 use Magput\Logotel\Logging\SecretRedactor;
 use Magput\Logotel\Telemetry\OpenTelemetryEnv;
 use OpenTelemetry\API\Globals;
@@ -34,7 +36,7 @@ final class DbSpan
             $span = self::start($sql, $config);
             $scope = $span->activate();
         } catch (Throwable $e) {
-            fwrite(STDERR, 'DB span start failed: ' . $e->getMessage() . PHP_EOL);
+            SafeDiagnostics::write('DB span start failed', $e);
         }
 
         try {
@@ -71,7 +73,7 @@ final class DbSpan
             $span = self::start($sql, $config, $startNanos);
             $span->end($endNanos);
         } catch (Throwable $e) {
-            fwrite(STDERR, 'DB span record failed: ' . $e->getMessage() . PHP_EOL);
+            SafeDiagnostics::write('DB span record failed', $e);
         }
     }
 
@@ -180,11 +182,11 @@ final class DbSpan
     {
         $redacted = SecretRedactor::redact($sql);
         $max = $config->statementMaxBytes;
-        if ($max <= 0 || strlen($redacted) <= $max) {
+        if ($max <= 0) {
             return $redacted;
         }
 
-        return substr($redacted, 0, $max) . '...[truncated]';
+        return RequestPayload::truncate($redacted, $max);
     }
 
     /**

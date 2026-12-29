@@ -83,6 +83,55 @@ final class RequestContextProcessorTest extends TestCase
         self::assertSame('{"q":"ok"}', $record->extra[RequestPayload::BODY_KEY]);
     }
 
+    public function testUrlPathIsAvailableWithoutRoute(): void
+    {
+        $context = new RequestLogContext();
+        $context->requestId = 'rid-1';
+        $context->method = 'GET';
+        $context->urlPath = '/api/v1/orders/123456';
+        $context->statusCode = StatusCodeInterface::STATUS_OK;
+
+        $record = (new RequestContextProcessor($context))($this->record());
+
+        self::assertSame('/api/v1/orders/123456', $record->extra['url.path'] ?? null);
+        self::assertArrayNotHasKey('http.route', $record->extra);
+    }
+
+    public function testExceptionIsExtractedEvenIfContextWasAlreadyRedactedToArray(): void
+    {
+        $context = new RequestLogContext();
+        $record = $this->record();
+        $record = $record->with(context: [
+            'exception' => [
+                'exception.type' => 'RuntimeException',
+                'exception.message' => 'boom [REDACTED]',
+                'exception.stacktrace' => '#0 {main}',
+            ],
+        ]);
+
+        $processed = (new RequestContextProcessor($context))($record);
+
+        self::assertSame('RuntimeException', $processed->extra['exception.type']);
+        self::assertSame('boom [REDACTED]', $processed->extra['exception.message']);
+        self::assertSame('#0 {main}', $processed->extra['exception.stacktrace']);
+    }
+
+    public function testExistingExceptionExtraIsNotOverwritten(): void
+    {
+        $context = new RequestLogContext();
+        $record = $this->record();
+        $record = $record->with(
+            context: ['exception' => new \RuntimeException('boom')],
+            extra: ['exception.type' => 'ExistingType'],
+        );
+
+        $processed = (new RequestContextProcessor($context))($record);
+
+        self::assertSame('ExistingType', $processed->extra['exception.type']);
+        self::assertSame('boom', $processed->extra['exception.message']);
+        self::assertArrayHasKey('exception.stacktrace', $processed->extra);
+    }
+
     private function record(): LogRecord
     {
         return new LogRecord(

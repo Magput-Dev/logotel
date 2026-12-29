@@ -96,8 +96,67 @@ final class RequestPayloadTest extends TestCase
 
         $body = RequestPayload::body($request);
 
-        self::assertSame(16 + strlen(RequestPayload::TRUNCATED_SUFFIX), strlen($body));
+        self::assertLessThanOrEqual(16, strlen($body));
         self::assertStringEndsWith(RequestPayload::TRUNCATED_SUFFIX, $body);
+    }
+
+    public function testMultipartBodyIsOmittedAndStreamNotConsumed(): void
+    {
+        $stream = (new StreamFactory())->createStream("------boundary\r\n\x00\x01binary-file-bytes");
+        $request = (new ServerRequestFactory())
+            ->createServerRequest('POST', 'http://test/upload')
+            ->withHeader('Content-Type', 'multipart/form-data; boundary=----boundary')
+            ->withBody($stream);
+
+        self::assertSame(RequestPayload::OMITTED_BINARY, RequestPayload::body($request));
+        $stream->rewind();
+        self::assertStringStartsWith('------boundary', $stream->getContents());
+    }
+
+    public function testMultipartWithUploadedFilesReturnsMetadataOnly(): void
+    {
+        $file = $this->createStub(UploadedFileInterface::class);
+        $file->method('getClientFilename')->willReturn('doc.pdf');
+        $file->method('getSize')->willReturn(1024);
+        $file->method('getClientMediaType')->willReturn('application/pdf');
+
+        $request = (new ServerRequestFactory())
+            ->createServerRequest('POST', 'http://test/upload')
+            ->withHeader('Content-Type', 'multipart/form-data; boundary=----boundary')
+            ->withBody((new StreamFactory())->createStream(str_repeat('x', 100000)))
+            ->withUploadedFiles(['doc' => $file]);
+
+        $decoded = json_decode(RequestPayload::body($request), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('doc.pdf', $decoded['_files']['doc']['clientFilename']);
+        self::assertSame(1024, $decoded['_files']['doc']['size']);
+    }
+
+    public function testTruncateKeepsValidUtf8AndRespectsLimit(): void
+    {
+        $binary = "prefix\xFF\xFE" . str_repeat('b', 500) . "\xFF";
+
+        $truncated = RequestPayload::truncate($binary, 64);
+
+        self::assertLessThanOrEqual(64, strlen($truncated));
+        self::assertTrue(mb_check_encoding($truncated, 'UTF-8'));
+        self::assertStringEndsWith(RequestPayload::TRUNCATED_SUFFIX, $truncated);
+    }
+
+    public function testBodyTruncationSanitizesInvalidUtf8(): void
+    {
+        $_ENV['HTTP_LOG_BODY_MAX'] = '64';
+        $_SERVER['HTTP_LOG_BODY_MAX'] = '64';
+        putenv('HTTP_LOG_BODY_MAX=64');
+
+        $request = (new ServerRequestFactory())
+            ->createServerRequest('POST', 'http://test/')
+            ->withHeader('Content-Type', 'text/plain')
+            ->withBody((new StreamFactory())->createStream("start\xFF\xFE" . str_repeat('z', 200)));
+
+        $body = RequestPayload::body($request);
+
+        self::assertLessThanOrEqual(64, strlen($body));
+        self::assertTrue(mb_check_encoding($body, 'UTF-8'));
     }
 
     public function testOmitsBinaryBody(): void

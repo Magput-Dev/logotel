@@ -6,44 +6,27 @@ namespace Magput\Logotel\Logging;
 
 use Monolog\LogRecord;
 use Monolog\Processor\ProcessorInterface;
+use Throwable;
 
 final class RedactionProcessor implements ProcessorInterface
 {
     public function __invoke(LogRecord $record): LogRecord
     {
-        return $record->with(
-            message: SecretRedactor::redact($record->message),
-            context: $this->redactArray($record->context),
-            extra: $this->redactArray($record->extra),
-        );
-    }
+        try {
+            $context = SecretRedactor::redactValue($record->context);
+            $extra = SecretRedactor::redactValue($record->extra);
 
-    /**
-     * @param array $data
-     * @return array
-     */
-    private function redactArray(array $data): array
-    {
-        $redacted = [];
-        foreach ($data as $key => $value) {
-            if (is_string($key) && SecretRedactor::isSensitiveKey($key)) {
-                $redacted[$key] = SecretRedactor::REDACTED;
-                continue;
-            }
-
-            if (is_array($value)) {
-                $redacted[$key] = $this->redactArray($value);
-                continue;
-            }
-
-            if (is_string($value)) {
-                $redacted[$key] = SecretRedactor::redact($value);
-                continue;
-            }
-
-            $redacted[$key] = $value;
+            return $record->with(
+                message: SecretRedactor::redact($record->message),
+                context: is_array($context) ? $context : $record->context,
+                extra: is_array($extra) ? $extra : $record->extra,
+            );
+        } catch (Throwable) {
+            return $record->with(
+                message: SecretRedactor::REDACTED,
+                context: [],
+                extra: ['redaction_failed' => true],
+            );
         }
-
-        return $redacted;
     }
 }

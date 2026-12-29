@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace Magput\Logotel\Logging;
 
+use Throwable;
+
 final class SecretRedactor
 {
     public const REDACTED = '[REDACTED]';
 
-    public const SENSITIVE_KEY = '/(password|passwd|secret|token|authorization|cookie|api[_-]?key|credit[_-]?card|card[_-]?number|cvv)/i';
+    public const MIN_ENV_SECRET_LENGTH = 5;
 
-    private const QUERY_SECRET = '/(?i)(?<![A-Za-z0-9_])(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie)(?:=|%3[Dd])[^\s&"\']*/';
+    public const SENSITIVE_KEY = '/(password|passwd|passphrase|(?:^|[^a-z0-9])pass(?:$|[^a-z0-9])|secret|token|authorization|cookie|api[_-]?key|credit[_-]?card|card[_-]?number|(?:^|[^a-z0-9])cvv(?:$|[^a-z0-9])|(?:^|[^a-z0-9])cvc(?:$|[^a-z0-9])|(?:^|[^a-z0-9])pan(?:$|[^a-z0-9])|iban|payment|sms[_-]?code)/i';
+
+    private const QUERY_SECRET = '/(?i)(?<![A-Za-z0-9_])(?:password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie)(?:=|%3[Dd])[^\s&"\',;)\]}]*/';
 
     private const BEARER = '/(?i)Bearer\s+[^\s"\']+/';
 
@@ -21,19 +25,29 @@ final class SecretRedactor
 
     public static function redact(string $value): string
     {
-        $redacted = preg_replace(self::QUERY_SECRET, self::REDACTED, $value) ?? $value;
-        $redacted = preg_replace(self::BEARER, self::REDACTED, $redacted) ?? $redacted;
+        try {
+            $redacted = preg_replace(self::QUERY_SECRET, self::REDACTED, $value) ?? $value;
+            $redacted = preg_replace(self::BEARER, self::REDACTED, $redacted) ?? $redacted;
 
-        foreach ($_ENV as $key => $secret) {
-            if (!is_string($key) || !is_string($secret) || $secret === '') {
-                continue;
+            foreach ([$_ENV, $_SERVER] as $bag) {
+                foreach ($bag as $key => $secret) {
+                    if (!is_string($key) || !is_string($secret) || $secret === '') {
+                        continue;
+                    }
+                    // Короткие значения (≤ 4 символа) ломают обычный текст: "1", "dev", "prod", "s=1".
+                    if (strlen($secret) < self::MIN_ENV_SECRET_LENGTH) {
+                        continue;
+                    }
+                    if (self::isSensitiveKey($key)) {
+                        $redacted = self::replaceToken($redacted, $secret);
+                    }
+                }
             }
-            if (self::isSensitiveKey($key)) {
-                $redacted = str_replace($secret, self::REDACTED, $redacted);
-            }
+
+            return $redacted;
+        } catch (Throwable) {
+            return self::REDACTED;
         }
-
-        return $redacted;
     }
 
     /**
@@ -42,6 +56,34 @@ final class SecretRedactor
      */
     public static function redactValue(mixed $value): mixed
     {
+        try {
+            return self::redactValueUnsafe($value);
+        } catch (Throwable) {
+            return self::REDACTED;
+        }
+    }
+
+    private static function replaceToken(string $text, string $secret): string
+    {
+        if ($text === '' || strpos($text, $secret) === false) {
+            return $text;
+        }
+
+        $pattern = '/(?<![A-Za-z0-9_])' . preg_quote($secret, '/') . '(?![A-Za-z0-9_])/';
+        $replaced = preg_replace($pattern, self::REDACTED, $text);
+        if (is_string($replaced)) {
+            return $replaced;
+        }
+
+        return str_replace($secret, self::REDACTED, $text);
+    }
+
+    /**
+     * @param mixed $value
+     * @return mixed
+     */
+    private static function redactValueUnsafe(mixed $value): mixed
+    {
         if (is_array($value)) {
             $out = [];
             foreach ($value as $key => $item) {
@@ -49,10 +91,30 @@ final class SecretRedactor
                     $out[$key] = self::REDACTED;
                     continue;
                 }
-                $out[$key] = self::redactValue($item);
+                $out[$key] = self::redactValueUnsafe($item);
             }
 
             return $out;
+        }
+
+        if (is_object($value)) {
+            if ($value instanceof Throwable) {
+                return [
+                    'exception.type' => $value::class,
+                    'exception.message' => self::redact($value->getMessage()),
+                    'exception.stacktrace' => self::redact($value->getTraceAsString()),
+                ];
+            }
+
+            $encoded = json_encode($value);
+            if (is_string($encoded)) {
+                $decoded = json_decode($encoded, true);
+                if (is_array($decoded)) {
+                    return self::redactValueUnsafe($decoded);
+                }
+            }
+
+            return self::REDACTED;
         }
 
         if (is_string($value)) {

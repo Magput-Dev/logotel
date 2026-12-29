@@ -61,6 +61,19 @@ final class SecretRedactorTest extends TestCase
         self::assertStringNotContainsString('rt-operator-secret-value', $redacted['url']);
     }
 
+    public function testDoesNotMaskSpanId(): void
+    {
+        $redacted = SecretRedactor::redactValue([
+            'span_id' => '980d84994a4e5497',
+            'trace_id' => 'bdc5d49f571db139a8dc1a084dd5fc81',
+            'pass' => 'secret-pass',
+        ]);
+
+        self::assertSame('980d84994a4e5497', $redacted['span_id']);
+        self::assertSame('bdc5d49f571db139a8dc1a084dd5fc81', $redacted['trace_id']);
+        self::assertSame('[REDACTED]', $redacted['pass']);
+    }
+
     /**
      * @return array<string, array{string}>
      */
@@ -90,5 +103,43 @@ final class SecretRedactorTest extends TestCase
         $input = 'cURL error 6: Could not resolve host for https://www.rtoperator.ru/export.html?data_type=json&entity=tour';
 
         self::assertSame($input, SecretRedactor::redact($input));
+    }
+
+    public function testShortEnvSecretsAreNotReplaced(): void
+    {
+        $backup = [];
+        foreach (['SMS_CODE' => '1', 'API_KEY' => 'dev', 'APP_SECRET' => 'prod', 'HTTP_COOKIE' => 's=1'] as $key => $value) {
+            $backup[$key] = [array_key_exists($key, $_ENV), $_ENV[$key] ?? null, array_key_exists($key, $_SERVER), $_SERVER[$key] ?? null];
+            $_ENV[$key] = $value;
+            $_SERVER[$key] = $value;
+        }
+
+        try {
+            $text = 'order 12345 processed at 2026-12-28 10:11:12 by user dev@magput.ru, product production, response s=1';
+            self::assertSame($text, SecretRedactor::redact($text));
+        } finally {
+            foreach ($backup as $key => [$envExists, $envValue, $serverExists, $serverValue]) {
+                if ($envExists) { $_ENV[$key] = $envValue; } else { unset($_ENV[$key]); }
+                if ($serverExists) { $_SERVER[$key] = $serverValue; } else { unset($_SERVER[$key]); }
+            }
+        }
+    }
+
+    public function testSecretValueStopsAtPunctuation(): void
+    {
+        $redacted = SecretRedactor::redact('request failed: secret=top-secret, retry after 5s; token=abc123)');
+
+        self::assertStringNotContainsString('top-secret', $redacted);
+        self::assertStringNotContainsString('abc123', $redacted);
+        self::assertStringContainsString('[REDACTED], retry after 5s; [REDACTED])', $redacted);
+    }
+
+    public function testThrowableFormat(): void
+    {
+        $redacted = SecretRedactor::redactValue(new \RuntimeException('boom token=abc'));
+
+        self::assertSame(\RuntimeException::class, $redacted['exception.type']);
+        self::assertArrayHasKey('exception.message', $redacted);
+        self::assertArrayHasKey('exception.stacktrace', $redacted);
     }
 }

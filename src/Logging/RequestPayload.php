@@ -53,17 +53,14 @@ final class RequestPayload
     {
         $max = self::maxBodyBytes();
         $contentType = strtolower($request->getHeaderLine('Content-Type'));
-        if (self::isBinaryContentType($contentType)) {
-            return self::OMITTED_BINARY;
-        }
-
         $parsed = $request->getParsedBody();
-        if (is_array($parsed) || is_object($parsed)) {
+        $files = $request->getUploadedFiles();
+
+        if ($files !== [] || is_array($parsed) || is_object($parsed)) {
             $normalized = self::normalizeParsed($parsed);
-            $files = $request->getUploadedFiles();
             if ($files !== []) {
                 $normalized = array_merge(
-                    is_array($normalized) ? $normalized : ['body' => $normalized],
+                    is_array($normalized) ? $normalized : ($normalized === null ? [] : ['body' => $normalized]),
                     ['_files' => self::normalizeParsed($files)],
                 );
             }
@@ -75,11 +72,17 @@ final class RequestPayload
             return self::truncate(is_string($json) ? $json : '', $max);
         }
 
+        if (self::isBinaryContentType($contentType)) {
+            return self::OMITTED_BINARY;
+        }
+
         if (is_string($parsed) && $parsed !== '') {
             return self::truncate(SecretRedactor::redact($parsed), $max);
         }
 
-        return self::truncate(SecretRedactor::redact(self::readStream($request)), $max);
+        $raw = self::readStream($request, $max);
+
+        return self::truncate(SecretRedactor::redact($raw), $max);
     }
 
     /**
@@ -95,6 +98,47 @@ final class RequestPayload
         $bytes = (int)$value;
 
         return $bytes > 0 ? $bytes : self::DEFAULT_BODY_MAX_BYTES;
+    }
+
+    public static function isBinaryContentType(string $contentType): bool
+    {
+        $type = strtolower(trim(explode(';', $contentType, 2)[0]));
+        if ($type === 'application/octet-stream') {
+            return true;
+        }
+
+        foreach (['image/', 'audio/', 'video/', 'multipart/', 'font/'] as $prefix) {
+            if (str_starts_with($type, $prefix)) {
+                return true;
+            }
+        }
+
+        foreach (['application/pdf', 'application/zip', 'application/gzip', 'application/x-gzip', 'application/x-tar'] as $binary) {
+            if ($type === $binary) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Обрезает строку до $max байт включительно с маркером, не разрывая UTF-8.
+     * O(n): mb_strcut + scrub, без побайтового цикла.
+     */
+    public static function truncate(string $value, int $max): string
+    {
+        if ($max <= 0 || strlen($value) <= $max) {
+            return self::ensureValidUtf8($value);
+        }
+
+        $suffix = self::TRUNCATED_SUFFIX;
+        $budget = $max - strlen($suffix);
+        if ($budget <= 0) {
+            return self::cutUtf8($value, $max);
+        }
+
+        return self::cutUtf8($value, $budget) . $suffix;
     }
 
     /**
@@ -134,10 +178,9 @@ final class RequestPayload
     }
 
     /**
-     * @param ServerRequestInterface $request
-     * @return string
+     * Читает не больше $max + 1 байт, не сдвигая позицию seekable-потока.
      */
-    private static function readStream(ServerRequestInterface $request): string
+    private static function readStream(ServerRequestInterface $request, int $max): string
     {
         $stream = $request->getBody();
         if (!$stream->isSeekable()) {
@@ -146,43 +189,59 @@ final class RequestPayload
 
         $position = $stream->tell();
         $stream->rewind();
-        $raw = $stream->getContents();
+        $raw = $stream->read($max + 1);
         $stream->seek($position);
 
         return $raw;
     }
 
-    /**
-     * @param string $contentType
-     * @return bool
-     */
-    private static function isBinaryContentType(string $contentType): bool
+    private static function cutUtf8(string $value, int $bytes): string
     {
-        $type = strtolower(trim(explode(';', $contentType, 2)[0]));
-        if ($type === 'application/octet-stream') {
-            return true;
+        if ($bytes <= 0) {
+            return '';
+        }
+        if (strlen($value) <= $bytes) {
+            return self::ensureValidUtf8($value);
         }
 
-        foreach (['image/', 'audio/', 'video/'] as $prefix) {
-            if (str_starts_with($type, $prefix)) {
-                return true;
+        if (function_exists('mb_strcut')) {
+            $cut = mb_strcut($value, 0, $bytes, 'UTF-8');
+            if ($cut === false) {
+                $cut = substr($value, 0, $bytes);
             }
+        } else {
+            $cut = substr($value, 0, $bytes);
         }
 
-        return false;
+        return self::ensureValidUtf8($cut);
     }
 
-    /**
-     * @param string $value
-     * @param int $max
-     * @return string
-     */
-    private static function truncate(string $value, int $max): string
+    private static function ensureValidUtf8(string $value): string
     {
-        if ($max <= 0 || strlen($value) <= $max) {
+        if ($value === '') {
             return $value;
         }
 
-        return substr($value, 0, $max) . self::TRUNCATED_SUFFIX;
+        if (function_exists('mb_check_encoding') && mb_check_encoding($value, 'UTF-8')) {
+            return $value;
+        }
+
+        if (function_exists('mb_scrub')) {
+            $scrubbed = mb_scrub($value, 'UTF-8');
+            if (is_string($scrubbed)) {
+                return $scrubbed;
+            }
+        }
+
+        if (function_exists('iconv')) {
+            $converted = @iconv('UTF-8', 'UTF-8//IGNORE', $value);
+            if (is_string($converted)) {
+                return $converted;
+            }
+        }
+
+        $converted = preg_replace('/[\x80-\xFF]/', '', $value);
+
+        return is_string($converted) ? $converted : '';
     }
 }
